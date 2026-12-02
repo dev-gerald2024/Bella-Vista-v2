@@ -256,6 +256,9 @@ function process_demo_payment(
 
   // Calculate authoritative server-side summary
   $summary = calculate_booking_payment_summary($bookingId);
+  if ($summary['pendingAmount'] > 0) {
+    fail('A payment is already awaiting spa confirmation. Please wait for staff to confirm or cancel it before submitting another payment.', 409, ['code' => 'payment_pending']);
+  }
 
   // Compute exact payment amount on the server (do not trust client input)
   if ($type === 'DOWNPAYMENT') {

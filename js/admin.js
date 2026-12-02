@@ -10,8 +10,18 @@ const ld0=await DB.loadAdmin();
 if(!ld0.ok)return msg("<b>We could not load the dashboard.</b><br>Please refresh the page.");
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cap=s=>s?s[0]+s.slice(1).toLowerCase():"";
+const bookingRow=(b,txns)=>{
+ const row={...b,service:b.serviceName,status:cap(b.status),paymentStatus:b.paymentStatus||"UNPAID",paidAmount:b.paidAmount||0,remainingBalance:b.remainingBalance!==undefined?b.remainingBalance:b.amount};
+ const raw=String(row.rawId??row.numericId??""),ref=String(row.id||"").replace(/\D/g,"");
+ const pending=txns.filter(t=>t.status==="PENDING"&&t.paymentMethod==="CASH_AT_SPA"&&
+  ((raw&&String(t.rawBookingId)===raw)||(ref&&String(t.bookingId||"").replace(/\D/g,"")===ref)));
+ const pendingAmount=pending.reduce((sum,t)=>sum+Number(t.amount||0),0);
+ const projectedPaid=Number(row.paidAmount||0)+pendingAmount,total=Number(row.amount||0);
+ const projectedStatus=total>0&&projectedPaid>=total?"PAID":projectedPaid>0?"PARTIALLY_PAID":"UNPAID";
+ return {...row,pendingPaymentAmount:pendingAmount,paymentDisplayStatus:pendingAmount>0?`${projectedStatus.replace(/_/g," ")} (CASH AT SPA PENDING)`:row.paymentStatus};
+};
 const ld=k=>{
-  if(k==="bookings")return DB.allBookings().map(b=>({...b,service:b.serviceName,status:cap(b.status),paymentStatus:b.paymentStatus||"UNPAID",paidAmount:b.paidAmount||0,remainingBalance:b.remainingBalance!==undefined?b.remainingBalance:b.amount}));
+  if(k==="bookings"){const txns=DB.allTxns();return DB.allBookings().map(b=>bookingRow(b,txns))}
   if(k==="res-rooms")return DB.rooms().map(r=>({...r,code:r.room_code,name:r.room_name,category:r.category_name||r.category_code,minGuests:r.min_guests,stdCap:r.standard_capacity,maxCap:r.max_capacity,status:r.room_status,desc:r.notes||""}));
   if(k==="res-pkgs")return DB.packages().map(p=>({...p,code:p.package_code,name:p.name,category:p.category_code,duration:p.default_duration,basePrice:p.base_price,extraGuestPrice:p.additional_guest_price,status:p.package_status,desc:p.description||""}));
   if(k==="res-th")return DB.therapists().map(t=>({...t,code:t.employee_code,name:t.full_name,phone:t.contact_number,email:t.email,specializations:t.specialization,status:t.employment_status,avail:t.availability_status}));
@@ -169,8 +179,8 @@ document.querySelectorAll(".nav-group-header").forEach(hdr => {
   });
 });
 const COLS={team:["name","role","bio"],bookings:["name","service","date","time","guests","amount","paymentStatus","status"]},vis=k=>{const s=SC[k],c=COLS[k];return c?c.map(n=>s.f.find(f=>f[0]===n)):s.f.slice(0,3)};
-const bk=()=>ld("bookings"),bkAll=()=>bk().concat(DB.archivedBookings().map(b=>({...b,service:b.serviceName,status:cap(b.status),paymentStatus:b.paymentStatus||"UNPAID",paidAmount:b.paidAmount||0,remainingBalance:b.remainingBalance!==undefined?b.remainingBalance:b.amount}))),when=d=>d?new Date(d+"T00:00").toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"}):"\u2014";
-const cell=(r,[n,,t])=>t==="textarea"?esc((r[n]||"").slice(0,90)):n==="amount"?(r[n]?peso(r[n]):"\u2014"):n==="status"?`<span class="pill ${esc(r[n]).toLowerCase()}">${esc(r[n])}</span>`:n==="paymentStatus"?`<span class="pill ${(r[n]||"unpaid").toLowerCase()}">${esc((r[n]||"UNPAID").replace(/_/g," "))}</span>`:n==="date"?when(r[n]):n==="service"?esc(r[n]||"\u2014")+((r.roomName||r.therapistName)?`<br><small style="color:var(--forest)">${r.roomName?"🚪 "+esc(r.roomName):""}${r.roomName&&r.therapistName?" · ":""}${r.therapistName?"👤 "+esc(r.therapistName):""}</small>`:""):esc(r[n]||"\u2014");
+const bk=()=>ld("bookings"),bkAll=()=>{const txns=DB.allTxns();return bk().concat(DB.archivedBookings().map(b=>bookingRow(b,txns)))},when=d=>d?new Date(d+"T00:00").toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"}):"\u2014";
+const cell=(r,[n,,t])=>t==="textarea"?esc((r[n]||"").slice(0,90)):n==="amount"?(r[n]?peso(r[n]):"\u2014"):n==="status"?`<span class="pill ${esc(r[n]).toLowerCase()}">${esc(r[n])}</span>`:n==="paymentStatus"?`<span class="pill ${r.pendingPaymentAmount>0?"pending":(r[n]||"unpaid").toLowerCase()}">${esc(r.paymentDisplayStatus||(r[n]||"UNPAID").replace(/_/g," "))}</span>`:n==="date"?when(r[n]):n==="service"?esc(r[n]||"\u2014")+((r.roomName||r.therapistName)?`<br><small style="color:var(--forest)">${r.roomName?"🚪 "+esc(r.roomName):""}${r.roomName&&r.therapistName?" · ":""}${r.therapistName?"👤 "+esc(r.therapistName):""}</small>`:""):esc(r[n]||"\u2014");
 const empty=m=>`<div class="empty">${m}</div>`,table=(h,rows)=>`<div class="tw"><table><thead><tr>${h.map(x=>`<th${x==="Actions"?' class="ac"':""}>${x}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 /* ---- search, filter and pagination for every long list. Search/filter/page/rows-per-page are remembered per list. ---- */
 const GS={},GR={},SIZES=[10,25,50],gst=k=>GS[k]||(GS[k]={q:"",f:{},p:1,n:10}),gk=el=>el.closest("[data-g]").dataset.g;
@@ -234,6 +244,28 @@ const lineChart=(labels,vals,o={})=>{
  pts=vals.map((v,i)=>x(i)+","+y(v)).join(" "),
  area=n>1?`<polygon points="${x(0)},${y(0)} ${pts} ${x(n-1)},${y(0)}" fill="${o.c||"#203A2A"}" opacity=".08"/>`:"";
  return `<svg class="lc${o.W?" wide":""}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.label||"Line graph")}: ${labels.map((l,i)=>l+" "+fmt(vals[i])).join(", ")}">${grid}${area}<polyline points="${pts}" fill="none" stroke="${o.c||"#203A2A"}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${vals.map((v,i)=>`<circle cx="${x(i)}" cy="${y(v)}" r="${o.W?4:4.5}" fill="#fff" stroke="${o.c||"#203A2A"}" stroke-width="2.5"><title>${esc(labels[i]+": "+fmt(v))}</title></circle>`).join("")}${labels.map((l,i)=>`<text x="${x(i)}" y="${H-10}" text-anchor="middle" font-size="12" fill="#4a5a4d">${esc(l)}</text>`).join("")}</svg>`};
+const notificationDate=at=>{const d=new Date(at||"");return Number.isNaN(d.getTime())?"":d.toLocaleString()};
+function systemNotifications(){
+ const items=[];
+ const add=(category,title,summary,at,href)=>items.push({category,title,summary,at,href});
+ DB.allBookings().filter(x=>String(x.status).toUpperCase()==="PENDING").forEach(x=>add("Booking","New booking request",`${x.name} · ${x.serviceName||"No service"} · ${x.id}`,x.createdAt,"#b-pend"));
+ DB.reschedules().filter(x=>x.status==="PENDING").forEach(x=>add("Reschedule","Reschedule request",`${x.customer} · ${x.service} · ${when(x.date)} at ${x.time}`,x.createdAt,"#b-res"));
+ DB.allTxns().filter(x=>x.status==="PENDING").forEach(x=>add("Payment","Payment pending",`${x.customerId||"Customer"} · ${x.bookingId} · ${peso(x.amount)}`,x.createdAt,"#pay-txns"));
+ DB.reviews().forEach(x=>add("Review","Guest review received",`${x.customer} · ${x.rating} stars · ${x.service}`,x.createdAt,"#reviews"));
+ DB.adminNotifications().forEach(x=>add("Notification","System notification",`${x.customer} · ${x.text}${x.isRead?" · Read by customer":" · Unread by customer"}`,x.at,"#notif"));
+ DB.adminLog().forEach(x=>add("System",x.action||"System activity",[x.admin,x.target,x.detail].filter(Boolean).join(" · "),x.at,"#log"));
+ return items.sort((a,b)=>(Date.parse(b.at||"")||0)-(Date.parse(a.at||"")||0));
+}
+function renderAdminNotifications(){
+ const feed=systemNotifications(),count=DB.allBookings().filter(x=>String(x.status).toUpperCase()==="PENDING").length+
+  DB.reschedules().filter(x=>x.status==="PENDING").length+DB.allTxns().filter(x=>x.status==="PENDING").length;
+ const button=$("#admin-notif-toggle"),badge=$("#admin-notif-count"),list=$("#admin-notif-list");
+ if(!button||!badge||!list)return;
+ badge.hidden=count===0;
+ badge.textContent=count>99?"99+":String(count);
+ button.setAttribute("aria-label",count?`System notifications, ${count} pending items`:"System notifications");
+ list.innerHTML=feed.length?feed.slice(0,8).map(x=>`<a class="admin-notif-row" href="${x.href}"><small>${esc(x.category)}</small><b>${esc(x.title)}</b><span>${esc(x.summary||"")}</span><time>${esc(notificationDate(x.at))}</time></a>`).join(""):`<p class="admin-notif-empty">No system notifications yet.</p>`;
+}
 const V={
  dash(){const b=bk(),all=bkAll(),td=day(new Date()),rev=all.filter(x=>/Confirmed|Completed/.test(x.status)).reduce((q,x)=>q+Number(x.amount||0),0),
   today=b.filter(x=>x.date===td&&!/Cancelled|Rejected/.test(x.status)).sort((p,q)=>String(p.time||"").localeCompare(String(q.time||""))),
@@ -488,7 +520,7 @@ const V={
    `;
   },
   revenue(){ return V.reports(); },
- notif(){const p=bk().filter(x=>x.status==="Pending");return grid("notif",{list:1,ph:"Search pending bookings",empty:"You're all caught up. No pending bookings.",items:p.map(x=>({h:`<li>Pending booking from ${esc(x.name)}<small>${esc(x.service||"No service")} · ${when(x.date)}</small></li>`,s:flat(x),f:{}}))})},
+ notif(){const items=systemNotifications(),types=[...new Set(items.map(x=>x.category))].sort();return `<p class="demo">System activity, booking requests, reschedules, pending payments, and guest reviews.</p>`+grid("notif",{list:1,ph:"Search system notifications",empty:"No system notifications yet.",fl:[{k:"type",t:"Type",o:[["","All types"],...types.map(x=>[x,x])]}],items:items.map(x=>({h:`<li class="sys-notif"><a href="${x.href}"><b>${esc(x.title)}</b><span>${esc(x.summary||"")}</span><small>${esc(x.category)} · ${esc(notificationDate(x.at))}</small></a></li>`,s:flat(x),f:{type:x.category}}))})},
  log(n){const all=DB.adminLog(),li=x=>`<li><b>${esc(x.admin||"Admin")}</b> — ${esc(x.action)}${x.target?" · "+esc(x.target):""}${x.detail?"<br>"+esc(x.detail):""}<small>${new Date(x.at).toLocaleString()}</small></li>`;
   if(n){const l=all.slice(0,n);return l.length?`<ul class="l">${l.map(li).join("")}</ul>`:empty("No activity yet.")}
   return grid("log",{list:1,ph:"Search activity",empty:"No activity yet.",items:all.map(x=>({h:li(x),s:flat(x),f:{action:x.action}})),fl:[{k:"action",t:"Action",o:[["","All actions"]].concat([...new Set(all.map(x=>x.action))].sort().map(a=>[a,a]))}]})},
@@ -552,6 +584,7 @@ function show(){
 
  $("#ttl").textContent=TT[k]||TT[navKey]||"Dashboard";
  $("#ct").innerHTML=V[k]();
+ renderAdminNotifications();
  $("#ct").classList.toggle("fresh",k!==lastView);lastView=k;   /* card stagger + count-up only when the page changes, not on every filter click */
  if($("#ct").classList.contains("fresh")){countUp($("#ct"));clearTimeout(freshT);freshT=setTimeout(()=>$("#ct").classList.remove("fresh"),1000)}
  $("#ct").style.animation="none";
@@ -577,6 +610,19 @@ function show(){
  $("#bg").setAttribute("aria-expanded","false");
 }
 addEventListener("hashchange",show);show();
+const notifToggle=$("#admin-notif-toggle"),notifMenu=$("#admin-notif-menu");
+notifToggle.addEventListener("click",()=>{
+ notifMenu.hidden=!notifMenu.hidden;
+ notifToggle.setAttribute("aria-expanded",String(!notifMenu.hidden));
+ if(!notifMenu.hidden)renderAdminNotifications();
+});
+notifMenu.addEventListener("click",e=>{if(e.target.closest("a")){notifMenu.hidden=true;notifToggle.setAttribute("aria-expanded","false")}});
+document.addEventListener("click",e=>{
+ if(!e.target.closest(".admin-notif-wrap")&&!notifMenu.hidden){notifMenu.hidden=true;notifToggle.setAttribute("aria-expanded","false")}
+});
+document.addEventListener("keydown",e=>{
+ if(e.key==="Escape"&&!notifMenu.hidden){notifMenu.hidden=true;notifToggle.setAttribute("aria-expanded","false");notifToggle.focus()}
+});
 
 /* ---------- Unsaved changes value-snapshot tracking & discard modal ---------- */
 let activeForm = null, activeSnapshot = "";
@@ -694,7 +740,7 @@ $("#df").addEventListener("submit",async e=>{e.preventDefault();const {k,id}=cur
   }
   d.phone=formatPhone(d.phone);
  }
- if(k==="bookings"){const r=await DB.saveBooking({...d,status:d.status.toUpperCase()},id);if(!r.ok){Notice.error("Save Booking Failed", r.data.error||"Could not save the booking.");return}await log((id?"Edited":"Added")+" booking: "+d.name);$("#dlg").close();show();return}
+ if(k==="bookings"){const r=await DB.saveBooking({...d,status:d.status.toUpperCase()},id);if(!r.ok){Notice.error("Save Booking Failed", r.data.error||"Could not save the booking.");return}if(r.data.refund)Notice.toast("success",`Booking cancelled and ${peso(r.data.refund.amount)} refunded.`);await log((id?"Edited":"Added")+" booking: "+d.name);$("#dlg").close();show();return}
  if(k==="res-rooms"){const r=await DB.saveRoom(d,id);if(!r.ok){Notice.error("Save Room Failed", r.data.error||"Could not save room.");return}await DB.loadAdmin();$("#dlg").close();show();return}
  if(k==="res-pkgs"){const r=await DB.savePackage(d,id);if(!r.ok){Notice.error("Save Package Failed", r.data.error||"Could not save package.");return}await DB.loadAdmin();$("#dlg").close();show();return}
  if(k==="res-th"){const r=await DB.saveTherapist(d,id);if(!r.ok){Notice.error("Save Therapist Failed", r.data.error||"Could not save therapist.");return}await DB.loadAdmin();$("#dlg").close();show();return}
@@ -707,26 +753,29 @@ $("#dc").onclick=async()=>{if(await confirmDiscard())$("#dlg").close();};
 $("#asgn-form").addEventListener("submit",async e=>{
   e.preventDefault();
   const bkId=$("#asgn_bkid").value;
-  const roomId=$("#asgn_r").value;
+  const roomSelect=$("#asgn_r");
+  const roomId=roomSelect.value;
   const thId=$("#asgn_t").value;
-  if(!roomId&&!thId){Notice.warning("Assignment Required", "Please select a room or therapist to assign.");return}
+  const curRoom=roomSelect.dataset.cur||"";
+  const roomChanged=!roomSelect.disabled&&roomId&&String(roomId)!==String(curRoom);
+  const therapistChanged=thId&&String(thId)!==String($("#asgn_t").dataset.cur||"");
+  if(!roomChanged&&!therapistChanged){Notice.warning("Assignment Required", "Please edit the room or select a therapist to assign.");return}
+  const reason=($("#asgn_reason")?$("#asgn_reason").value:"").trim();
+  if(roomChanged&&roomSelect.dataset.hasCurrent==="true"&&reason.length<5){Notice.warning("Reason Required","Enter a reason (at least 5 characters) to change the customer's room.");return}
   const rObj = DB.rooms().find(r=>String(r.id)===String(roomId));
   const thObj = DB.therapists().find(t=>String(t.id)===String(thId));
   const ok = await Notice.confirm({
    title: "Confirm Room & Therapist Assignment?",
-   message: "Save resource assignment for Booking #"+bkId+"?" + (rObj?"\n• Suite: "+esc(rObj.room_code)+" ("+esc(rObj.room_name)+")":"") + (thObj?"\n• Therapist: "+esc(thObj.employee_code)+" ("+esc(thObj.full_name)+")":""),
+   message: "Save resource assignment for Booking #"+bkId+"?" + (roomChanged&&rObj?"\n• Suite: "+esc(rObj.room_code)+" ("+esc(rObj.room_name)+")":"") + (thObj?"\n• Therapist: "+esc(thObj.employee_code)+" ("+esc(thObj.full_name)+")":""),
    confirmLabel: "Assign Resources",
    cancelLabel: "Cancel"
   });
   if(!ok) return;
-  const curRoom=$("#asgn_r").getAttribute("data-cur")||"";
-  const reason=($("#asgn_reason")?$("#asgn_reason").value:"").trim();
-  if(roomId&&String(roomId)!==String(curRoom)&&curRoom&&reason.length<5){Notice.warning("Reason Required","Enter a reason (at least 5 characters) to change the customer's room.");return}
-  if(roomId&&String(roomId)!==String(curRoom)){
+  if(roomChanged){
     const r=await DB.assignRoom(bkId,roomId,reason);
     if(!r.ok){Notice.error("Room Assignment Failed", r.data.error||"Could not assign room.");return}
   }
-  if(thId){
+  if(therapistChanged){
     const r=await DB.assignTherapist(bkId,thId);
     if(!r.ok){Notice.error("Therapist Assignment Failed", r.data.error||"Could not assign therapist.");return}
   }
@@ -886,7 +935,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
    const paidAmt = Number(item.paidAmount || 0);
    reason=await Notice.prompt({
     title:"Cancel Appointment?",
-    message:"Are you sure you want to cancel this booking? This may affect its payment and reservation status.",
+    message:"Canceling this booking automatically records a refund for all confirmed payments, including a downpayment or full payment, using the original payment method.",
     details: [
       ["Booking Reference", "#" + item.id],
       ["Customer Name", item.name || "—"],
@@ -897,7 +946,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
       ["Package", item.packageName || "None"],
       ["Guest Count", (item.guests || 1) + " guest(s)"],
       ["Booking Status", item.status || "—"],
-      ["Payment Status", item.paymentStatus || "UNPAID"],
+      ["Payment Status", item.paymentDisplayStatus || item.paymentStatus || "UNPAID"],
       ["Amount Paid", peso(paidAmt)]
     ],
     inputLabel:"Please provide cancellation reason (required):",
@@ -980,7 +1029,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
       ["Booking Reference", "#" + item.id],
       ["Customer", item.name || "—"],
       ["Treatment", item.serviceName || item.service || "—"],
-      ["Payment Status", item.paymentStatus || "UNPAID"]
+      ["Payment Status", item.paymentDisplayStatus || item.paymentStatus || "UNPAID"]
     ],
     confirmLabel:"Complete Appointment",
     cancelLabel:"Cancel"
@@ -989,36 +1038,45 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
   }
   const r=await DB.setStatus(i,v.toUpperCase(),reason);
   if(!r.ok){Notice.error("Status Update Failed",r.data.error||"Could not update the booking.");return}
-  Notice.toast("success",`Booking marked as ${v}.`);
+  Notice.toast("success",v==="Cancelled"&&r.data.refund?`Booking cancelled and ${peso(r.data.refund.amount)} refunded.`:`Booking marked as ${v}.`);
   show();
  }
  else if(a==="asgn"){
   const bkList=bkAll();
   const item=bkList.find(x=>String(x.id)===String(i));
   if(!item)return;
-  const rooms=DB.rooms().filter(r=>r.room_status!=="INACTIVE");
-  const ths=DB.therapists().filter(t=>t.employment_status==="ACTIVE");
+  const allRooms=DB.rooms();
+  const rooms=allRooms.filter(r=>r.room_status!=="INACTIVE");
+  const cur=allRooms.find(r=>item.roomName===r.room_name||item.roomName===r.room_code||String(item.roomId||"")===r.room_code)||null;
+  const hasCurrent=!!(item.roomName||item.roomId);
+  if(cur&&!rooms.some(r=>String(r.id)===String(cur.id)))rooms.unshift(cur);
+  const serviceName=String(item.serviceName||item.service||"").trim();
+  const ths=DB.therapists().filter(t=>t.employment_status==="ACTIVE"&&(t.specialization==="ALL"||String(t.specialization||"").split(",").some(s=>s.trim().toLowerCase()===serviceName.toLowerCase())));
+  const roomLabel=cur?`${esc(cur.room_code)} — ${esc(cur.room_name)} (${esc(cur.category_name||cur.category_code)}, max ${cur.max_capacity} guests)`:esc(item.roomName||item.roomId||"None");
   $("#asgn-body").innerHTML=`
     <p><b>Booking #${esc(item.id)}: ${esc(item.name)}</b><br>
     Service: <b>${esc(item.serviceName||item.service)}</b> (${item.duration} mins) · Guests: <b>${item.guests||1}</b><br>
     Date: <b>${when(item.date)}</b> at <b>${esc(item.time)}</b> (Cleaning buffer ends: <b>${esc(item.cleaningEnd||"—")}</b>)</p>
     <div class="f">
       <label for="asgn_r">Assign Room</label>
-      ${(()=>{
-         const cur=(item.roomName||item.roomId)?rooms.find(r=>item.roomName===r.room_name||item.roomName===r.room_code||String(item.roomId||"")===r.room_code):null;
-         if(item.roomName||item.roomId){
-           const label=cur?`${esc(cur.room_code)} — ${esc(cur.room_name)} (${esc(cur.category_name||cur.category_code)}, max ${cur.max_capacity} guests)`:esc(item.roomName||item.roomId);
-            return `<input type="hidden" id="asgn_r" value="" data-cur="${cur?cur.id:""}"><div style="padding:.6rem .8rem;border:1px solid var(--line,#ddd);border-radius:6px;background:rgba(0,0,0,.04)"><b>${label}</b></div><small>Room reserved by the customer at booking. It is fixed and cannot be changed.</small>`;
-         }
-         return `<select id="asgn_r"><option value="">-- Select Room --</option>${rooms.map(r=>`<option value="${r.id}">${esc(r.room_code)} — ${esc(r.room_name)} (${esc(r.category_name||r.category_code)}, max ${r.max_capacity} guests)</option>`).join("")}</select>`;
-       })()}
+      <select id="asgn_r" data-cur="${cur?esc(cur.id):""}" data-has-current="${hasCurrent}" disabled>
+        ${hasCurrent&&!cur?`<option value="" selected disabled>${esc(item.roomName||item.roomId)}</option>`:`<option value="">-- Select Room --</option>`}
+        ${rooms.map(r=>`<option value="${esc(r.id)}"${cur&&String(cur.id)===String(r.id)?" selected":""}>${esc(r.room_code)} — ${esc(r.room_name)} (${esc(r.category_name||r.category_code)}, max ${r.max_capacity} guests)</option>`).join("")}
+      </select>
+      <button type="button" class="btn s" data-a="room-edit" style="margin-top:8px">Edit Room</button>
+      <small>${hasCurrent?`Current room: <b>${roomLabel}</b>. Changing rooms requires a reason; the customer is notified and the old assignment stays in the history.`:"No room is assigned yet. Select Edit Room to choose one."}</small>
+      <div id="asgn-reason-wrap" hidden>
+        <label for="asgn_reason" style="margin-top:.6rem">Reason for changing the room${hasCurrent?" (required if you choose a different room)":""}</label>
+        <input type="text" id="asgn_reason" maxlength="300" placeholder="e.g. Room needs repair, guest requested a quieter room">
+      </div>
     </div>
     <div class="f">
       <label for="asgn_t">Assign Therapist</label>
-      <select id="asgn_t">
+      <select id="asgn_t" data-cur="${esc(item.therapistId||"")}">
         <option value="">-- Keep Current (${esc(item.therapistName||"None")}) --</option>
-        ${ths.map(t=>`<option value="${t.id}"${(item.therapistName&&item.therapistName===t.full_name)?" selected":""}>${esc(t.employee_code)} — ${esc(t.full_name)} (${esc(t.specialization)})</option>`).join("")}
+        ${ths.map(t=>`<option value="${esc(t.id)}">${esc(t.employee_code)} — ${esc(t.full_name)} (${esc(t.specialization)})</option>`).join("")}
       </select>
+      <small>Only therapists qualified for ${esc(serviceName||"this service")} are listed.${ths.length?"":" No active therapist is currently configured for this service."}</small>
     </div>
     <input type="hidden" id="asgn_bkid" value="${esc(item.id)}">
   `;
@@ -1223,6 +1281,21 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
  else if(a==="gclr"){const g=gk(b),n=gst(g).n;GS[g]={q:"",f:{},p:1,n};show()}
  else if(a==="cal"){cm.setMonth(cm.getMonth()+Number(v));show()}
  else if(a==="closecv")$("#cvd").close()
+ else if(a==="room-edit"){
+  const select=$("#asgn_r"),reasonWrap=$("#asgn-reason-wrap"),reason=$("#asgn_reason");
+  if(select.disabled){
+   select.disabled=false;
+   reasonWrap.hidden=false;
+   b.textContent="Cancel Edit";
+   select.focus();
+  }else{
+   select.value=select.dataset.cur||"";
+   select.disabled=true;
+   reason.value="";
+   reasonWrap.hidden=true;
+   b.textContent="Edit Room";
+  }
+ }
  else if(a==="closeasgn"){if(await confirmDiscard())$("#asgn-dlg").close();}
  else if(a==="closemaint"){if(await confirmDiscard())$("#maint-dlg").close();}
  else if(a==="closeclean"){if(await confirmDiscard())$("#clean-dlg").close();}

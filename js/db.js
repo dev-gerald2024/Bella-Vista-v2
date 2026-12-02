@@ -20,6 +20,7 @@ const DB=(()=>{
   txns:cid=>P?P.txns:DB.allTxns().filter(t=>t.customerId===cid),
   activity:cid=>P?P.activity:L(A&&A.activity).filter(x=>x.customerId===cid),
   notifs:()=>L(P&&P.notifs),
+  adminNotifications:()=>L(A&&A.notifications),
   favs:()=>L(P&&P.favs),
   content:k=>(A&&A.content&&A.content[k])||[],
   adminLog:()=>L(A&&A.adminLog),

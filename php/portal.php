@@ -107,7 +107,7 @@ function booking_created(array $b): void {
   notify($b['user_id'], 'Your reservation request was received. The spa will confirm it.');
   sync_txn($b);
 }
-function set_status(int $id, string $status, string $reason = '', ?string $by = null): array {
+function set_status(int $id, string $status, string $reason = '', ?string $by = null, bool $adminCancellation = false): array {
   $params = [$status, $reason, $reason, $reason, $reason];
   $sql = "UPDATE bookings SET status=?, cancel_reason=CASE WHEN ?<>'' THEN ? ELSE cancel_reason END, cancellation_reason=CASE WHEN ?<>'' THEN ? ELSE cancellation_reason END";
   if ($status === 'CANCELLED') {
@@ -134,7 +134,7 @@ function set_status(int $id, string $status, string $reason = '', ?string $by = 
     run("UPDATE transactions SET status='CANCELLED' WHERE booking_id=? AND status='PENDING'", [$id]);
 
     // Phase 6: Late cancellation check for downpayment forfeiture (< 24 hours notice)
-    if ($status === 'CANCELLED' && !empty($b['preferred_date']) && !empty($b['time'])) {
+    if ($status === 'CANCELLED' && !$adminCancellation && !empty($b['preferred_date']) && !empty($b['time'])) {
       $apptT = appt_ts($b['preferred_date'], $b['time']);   // Manila time, not the PHP server's timezone
       $diffH = ($apptT - time()) / 3600.0;
       if ($diffH < 24.0 && late_forfeiture_enabled()) {
@@ -627,6 +627,8 @@ function admin_snapshot(): array {
     'customers' => array_map('shape_customer', qa('SELECT * FROM users ORDER BY id')),
     'txns' => array_map('shape_txn', qa(TXQ . ' ORDER BY t.id DESC')),
     'activity' => array_map(fn($a) => ['customerId' => cus_ref($a['user_id']), 'text' => $a['text'], 'at' => iso($a['created_at'])], qa('SELECT * FROM activity ORDER BY id DESC LIMIT 500')),
+    'notifications' => array_map(fn($n) => ['id' => (int)$n['id'], 'customer' => $n['full_name'], 'text' => $n['text'], 'isRead' => (bool)$n['is_read'], 'at' => iso($n['created_at'])],
+      qa('SELECT n.id,n.text,n.is_read,n.created_at,u.full_name FROM notifications n JOIN users u ON u.id=n.user_id ORDER BY n.id DESC')),
     'adminLog' => array_map(fn($l) => ['admin' => $l['admin_name'], 'action' => $l['action'], 'target' => $l['target'], 'detail' => $l['detail'], 'at' => iso($l['created_at'])], qa('SELECT * FROM admin_log ORDER BY id DESC LIMIT 500')),
     'content' => (object)$content,
     /* Phase 5.0 Room, Package & Therapist Data */
@@ -760,22 +762,35 @@ function admin_save_booking(array $b): void {
       if ($stErr) fail($stErr, 400);
     }
 
-    $write = function () use ($d, $dur, $id, $old, $adminName) {
-      run('UPDATE bookings SET name=?,phone=?,email=?,service=?,preferred_date=?,time=?,duration=?,guests=?,amount=? WHERE id=?',
-          [$d['name'], $d['phone'], $d['email'], $d['service'], $d['date'], $d['time'], $dur, $d['guests'], $d['amount'], $id]);
-      if ($d['date'] !== '' && $d['time'] !== '' && ($d['date'] !== $old['preferred_date'] || $d['time'] !== $old['time'] || (string)$dur !== (string)$old['duration'] || $d['service'] !== $old['service'])) {
-        move_booking_resources($old, $d['date'], $d['time'], $d['service'], $dur);   // room, cleaning slot and therapist follow the new time
-      }
-      if ($d['status'] !== $old['status']) {
-        set_status($id, $d['status'], $d['status'] === 'CANCELLED' ? 'Admin status update' : '', $adminName);
-        admin_log(admin_actor(), 'Booking status changed', bk_ref($old), $old['status'] . ' -> ' . $d['status']);
-      } else sync_txn(q1('SELECT * FROM bookings WHERE id=?', [$id]));
+    if ($d['status'] === 'CANCELLED' && $old['status'] !== 'CANCELLED') $cancelLock = booking_lock($id);
+    $cancelRefund = null;
+    $write = function () use ($d, $dur, $id, $old, $adminName, &$cancelRefund) {
+      return tx(function () use ($d, $dur, $id, $old, $adminName, &$cancelRefund) {
+        run('UPDATE bookings SET name=?,phone=?,email=?,service=?,preferred_date=?,time=?,duration=?,guests=?,amount=? WHERE id=?',
+            [$d['name'], $d['phone'], $d['email'], $d['service'], $d['date'], $d['time'], $dur, $d['guests'], $d['amount'], $id]);
+        if ($d['date'] !== '' && $d['time'] !== '' && ($d['date'] !== $old['preferred_date'] || $d['time'] !== $old['time'] || (string)$dur !== (string)$old['duration'] || $d['service'] !== $old['service'])) {
+          move_booking_resources($old, $d['date'], $d['time'], $d['service'], $dur);
+        }
+        if ($d['status'] !== $old['status']) {
+          if ($d['status'] === 'CANCELLED') {
+            set_status($id, 'CANCELLED', 'Admin status update', $adminName, true);
+            $summary = calculate_booking_payment_summary($id);
+            if ($summary['netPaid'] > 0) {
+              $origTxn = q1("SELECT payment_method FROM transactions WHERE booking_id = ? AND status = 'PAID' AND transaction_type IN ('DOWNPAYMENT', 'BALANCE_PAYMENT', 'FULL_PAYMENT') ORDER BY id DESC LIMIT 1", [$id]);
+              $cancelRefund = process_demo_refund($id, (float)$summary['netPaid'], 'Admin cancellation refund', $adminName, $origTxn['payment_method'] ?? 'GCASH_DEMO');
+            }
+          } else {
+            set_status($id, $d['status'], '', $adminName);
+          }
+          admin_log(admin_actor(), 'Booking status changed', bk_ref($old), $old['status'] . ' -> ' . $d['status']);
+        } else sync_txn(q1('SELECT * FROM bookings WHERE id=?', [$id]));
+      });
     };
     if ($holds && !$old['archived']) guard_slot($d['date'], $d['time'], $d['service'], $dur, $id, false, $write); else $write();
     $new = ['name' => $d['name'], 'phone' => $d['phone'], 'email' => $d['email'], 'service' => $d['service'], 'preferred_date' => $d['date'], 'time' => $d['time'], 'duration' => $dur, 'guests' => $d['guests'], 'amount' => (float)$d['amount']];
     $diff = []; foreach ($new as $k => $v) if ((string)($k === 'amount' ? (float)$old[$k] : $old[$k]) !== (string)$v) $diff[] = $k === 'preferred_date' ? 'date' : $k;
     if ($diff) admin_log(admin_actor(), 'Booking edited', bk_ref($old), 'Changed: ' . implode(', ', $diff));
-    admin_done();
+    admin_done($cancelRefund ? ['refund' => $cancelRefund] : []);
   }
   if ($d['date'] === '') fail('Choose the booking date.', 400, ['field' => 'date']);
   if ($d['time'] === '') fail('Choose the booking time.', 400, ['field' => 'time']);
@@ -793,6 +808,8 @@ function admin_save_booking(array $b): void {
 }
 function admin_booking_status(string $ref, array $b): void {
   $id = parse_ref($ref, 'BK'); $s = strtoupper(str($b['status'] ?? ''));
+  if (!$id) fail('Booking not found.', 404);
+  $lock = $s === 'CANCELLED' ? booking_lock($id) : null;
   $old = $id ? q1('SELECT * FROM bookings WHERE id=?', [$id]) : null;
   if (!$old) fail('Booking not found.', 404);
   if (!in_array($s, STATUSES, true)) fail('Choose a valid status.');
@@ -805,19 +822,32 @@ function admin_booking_status(string $ref, array $b): void {
   $adminName = admin_display_name();
   $reason = clean_text($b['reason'] ?? '', 200);
 
-  // If admin is cancelling within 24h notice window, record administrative override
+  $lateCancelOverride = null;
   if ($s === 'CANCELLED') {
     $pol = validate_24h_policy($old['preferred_date'], $old['time']);
-    if (!$pol['ok']) {
-      admin_log($admin, 'Late cancellation override', bk_ref($old), "Admin override within 24h notice cutoff ($pol[diff_hours]h remaining). Reason: " . ($reason ?: 'None stated'));
-    }
+    if (!$pol['ok']) $lateCancelOverride = $pol['diff_hours'];
   }
 
   $reopens = in_array($s, BLOCKING_STATUSES, true) && !in_array($old['status'], BLOCKING_STATUSES, true) && !$old['archived'] && $old['preferred_date'] !== '' && $old['time'] !== '';
-  if ($reopens) guard_slot($old['preferred_date'], $old['time'], $old['service'], (string)$old['duration'], $id, false, fn() => set_status($id, $s, $reason, $adminName));
-  else set_status($id, $s, $reason, $adminName);
+  $refund = null;
+  if ($s === 'CANCELLED') {
+    $refund = tx(function () use ($id, $reason, $adminName) {
+      set_status($id, 'CANCELLED', $reason, $adminName, true);
+      $summary = calculate_booking_payment_summary($id);
+      if ($summary['netPaid'] <= 0) return null;
+      $origTxn = q1("SELECT payment_method FROM transactions WHERE booking_id = ? AND status = 'PAID' AND transaction_type IN ('DOWNPAYMENT', 'BALANCE_PAYMENT', 'FULL_PAYMENT') ORDER BY id DESC LIMIT 1", [$id]);
+      return process_demo_refund($id, (float)$summary['netPaid'], 'Admin cancellation refund' . ($reason ? ': ' . $reason : ''), $adminName, $origTxn['payment_method'] ?? 'GCASH_DEMO');
+    });
+  } elseif ($reopens) {
+    guard_slot($old['preferred_date'], $old['time'], $old['service'], (string)$old['duration'], $id, false, fn() => set_status($id, $s, $reason, $adminName));
+  } else {
+    set_status($id, $s, $reason, $adminName);
+  }
+  if ($lateCancelOverride !== null) {
+    admin_log($admin, 'Late cancellation override', bk_ref($old), "Admin override within 24h notice cutoff ($lateCancelOverride hours remaining). Reason: " . ($reason ?: 'None stated'));
+  }
   admin_log($admin, 'Booking status changed', bk_ref($old), $old['status'] . ' -> ' . $s . ($reason ? " ($reason)" : ''));
-  admin_done();
+  admin_done($refund ? ['refund' => $refund] : []);
 }
 /* "Delete" in the admin screen ARCHIVES the booking: it leaves the working list but the booking, its payment record and history are kept. */
 function admin_delete_booking(string $ref): void {

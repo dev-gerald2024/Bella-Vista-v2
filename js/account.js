@@ -147,6 +147,7 @@ function getBookingFinancials(b) {
            (t.bookingId && b.id && t.bookingId.replace(/[^0-9]/g, '') === b.id.replace(/[^0-9]/g, ''));
   });
 
+  let pendingTransactions = [];
   if (bTxns.length > 0) {
     let txPaid = 0, txRef = 0;
     bTxns.forEach(t => {
@@ -155,13 +156,19 @@ function getBookingFinancials(b) {
       if (t.status === "PAID") {
         if (type === "REFUND") txRef += amt;
         else txPaid += amt;
-      }
+      } else if (t.status === "PENDING" && type !== "REFUND") pendingTransactions.push(t);
     });
     if (txPaid > 0) totalPaid = txPaid;
     if (txRef > 0) totalRefunded = txRef;
   }
 
   const netPaid = Math.max(0, totalPaid - totalRefunded);
+  const pendingAmount = pendingTransactions.reduce((sum,t)=>sum+Number(t.amount||0),0);
+  const pendingMethods = [...new Set(pendingTransactions.map(t=>t.paymentMethodLabel||t.paymentMethod||"").filter(Boolean))];
+  const hasPendingPayment = pendingTransactions.length > 0;
+  const pendingPaymentStatus = hasPendingPayment
+    ? (origAmount > 0 && netPaid + pendingAmount >= origAmount ? "PAID" : netPaid + pendingAmount > 0 ? "PARTIALLY_PAID" : "UNPAID")
+    : pst;
 
   // Outstanding payable amount:
   // Cancelled, rejected, refunded, or forfeited bookings have NO outstanding amount due
@@ -178,7 +185,7 @@ function getBookingFinancials(b) {
   }
 
   // Payment opens only after the spa confirms the appointment (a pending request may still be declined or clash with another)
-  const canPay = !isTerminal && isOutstandingApplicable && outstanding > 0 && b.status === "CONFIRMED";
+  const canPay = !hasPendingPayment && !isTerminal && isOutstandingApplicable && outstanding > 0 && b.status === "CONFIRMED";
   const awaitingApproval = !isTerminal && isOutstandingApplicable && outstanding > 0 && b.status === "PENDING";
 
   return {
@@ -190,6 +197,10 @@ function getBookingFinancials(b) {
     isOutstandingApplicable,
     canPay,
     awaitingApproval,
+    hasPendingPayment,
+    pendingAmount,
+    pendingPaymentMethod: pendingMethods.join(", "),
+    pendingPaymentStatus,
     paymentStatus: pst,
     isTerminal
   };
@@ -199,7 +210,8 @@ function bcard(b, i, isFeatured = false) {
   const a = up(b);
   const fin = getBookingFinancials(b);
   const pst = fin.paymentStatus;
-  const pbadge = `<span class="badge ${pst}" style="margin-left:6px">${pst.replace(/_/g, " ")}</span>`;
+  const pendingStatusLabel = `${fin.pendingPaymentStatus.replace(/_/g, " ")} (${fin.pendingPaymentMethod?esc(fin.pendingPaymentMethod.toUpperCase())+" PENDING":"PAYMENT PENDING"})`;
+  const pbadge = `<span class="badge ${fin.hasPendingPayment?"PENDING":pst}" style="margin-left:6px">${fin.hasPendingPayment?pendingStatusLabel:pst.replace(/_/g, " ")}</span>`;
   const canPay = fin.canPay;
   const payBtnText = (pst === "UNPAID") ? "Pay Downpayment" : "Pay Balance";
 
@@ -228,7 +240,8 @@ function bcard(b, i, isFeatured = false) {
   const pct = tot > 0 ? Math.max(0, Math.min(100, Math.round((fin.netPaid / tot) * 100))) : 0;
   let money = cell("Total", price(b)) + cell("Paid", peso(fin.totalPaid));
   if (fin.totalRefunded > 0) money += cell("Refunded", `<span style="color:#2e7d32">${peso(fin.totalRefunded)}</span>`) + cell("Net paid", peso(fin.netPaid));
-  money += `<div><small>Balance due</small><span class="bal">${balanceDisplay}</span></div>`;
+  if(fin.hasPendingPayment)money+=cell("Payment pending",`${peso(fin.pendingAmount)}${fin.pendingPaymentMethod?` <small>via ${esc(fin.pendingPaymentMethod)}</small>`:""}`);
+  money += `<div><small>Balance due</small><span class="bal">${balanceDisplay}${fin.hasPendingPayment?`<small style="display:block;color:var(--mut);font-weight:400">Pending payment is not included until staff confirms it.</small>`:""}</span></div>`;
   const bar = (tot > 0 && fin.isOutstandingApplicable) ? `<div class="pbar" role="img" aria-label="${pct}% paid"><i style="width:${pct}%"></i></div>` : "";
   const more = [
     a && !(b.reschedule && b.reschedule.status === "PENDING") ? `<button type="button" data-a="rsq" data-i="${esc(b.id)}">Request reschedule</button>` : "",
@@ -255,7 +268,7 @@ function bcard(b, i, isFeatured = false) {
       ${b.status === "PENDING" ? `<p class="note" style="margin:0">Waiting for the spa to approve your reservation. You can pay your downpayment once it is confirmed.</p>` : ""}
       <div class="act">
         <button class="btn line sm" data-a="view" data-i="${esc(b.id)}">View details</button>
-        ${canPay ? `<button class="btn sm" data-a="pay" data-i="${esc(b.id)}" style="background:var(--forest);color:var(--iv)">${payBtnText}</button>` : ""}
+        ${fin.hasPendingPayment ? `<small class="note">Payment of ${peso(fin.pendingAmount)}${fin.pendingPaymentMethod?" via "+esc(fin.pendingPaymentMethod):""} is awaiting spa confirmation.</small>` : canPay ? `<button class="btn sm" data-a="pay" data-i="${esc(b.id)}" style="background:var(--forest);color:var(--iv)">${payBtnText}</button>` : ""}
         ${b.status === "COMPLETED" && !b.review ? `<button class="btn sm" data-a="rvq" data-i="${esc(b.id)}">Leave a review</button>` : ""}
         ${b.status === "COMPLETED" ? `<a class="btn sm" href="contact.html?service=${encodeURIComponent(b.serviceName)}#booking">Book again</a>` : ""}
         ${gone ? `<button class="btn line sm" data-a="hide" data-i="${esc(b.id)}">Remove from my list</button>` : ""}
@@ -548,6 +561,14 @@ async function openCheckout(bk){
   paymentStatus: bk.paymentStatus || "UNPAID"
  };
 
+  if(Number(pInfo.pendingAmount||0)>0){
+   open("Payment Pending",`
+    <p style="margin:0 0 12px">A payment of <strong>${peso(pInfo.pendingAmount)}</strong> is awaiting spa confirmation. Please wait for staff to confirm or cancel it before starting another payment.</p>
+    <div class="dr"><button class="btn line sm" data-a="close">Close</button></div>
+   `);
+   return;
+  }
+
  const isUnpaid = pInfo.paymentStatus === "UNPAID";
  let selType = isUnpaid ? "DOWNPAYMENT" : "BALANCE_PAYMENT";
  let selMethod = "GCASH_DEMO";
@@ -639,13 +660,16 @@ async function openCheckout(bk){
      await DB.loadPortal();
      C = DB.customer();
      render();
+     const projectedPaid=Number(pInfo.paidAmount||0)+Number(payAmt||0);
+     const projectedTotal=Number(pInfo.totalAmount||bk.amount);
+     const projectedStatus=projectedTotal>0&&projectedPaid>=projectedTotal?"PAID":projectedPaid>0?"PARTIALLY_PAID":"UNPAID";
      open("Cash Reservation Recorded", `
       <div class="pay-chk" style="background:#fef3c7;color:#92400e;font-size:1.8rem">₱</div>
       <h3 style="text-align:center;color:#92400e">Pay at Spa Recorded</h3>
       <p style="text-align:center">Your request to pay <strong>${peso(payAmt)}</strong> at the spa desk has been submitted.</p>
       <div style="background:#fff;border:1px solid #ddd;padding:12px;border-radius:4px;margin:12px 0;font-size:.88rem">
        <div>Booking: <b>${esc(bk.id)}</b></div>
-       <div>Status: <span class="badge PENDING">PENDING</span></div>
+       <div>Status: <span class="badge PENDING">${projectedStatus.replace(/_/g," ")} (CASH AT SPA PENDING)</span></div>
        <div>Amount: <b>${peso(payAmt)}</b></div>
        <p class="note" style="margin:6px 0 0">Please pay at the front desk upon arrival. An administrator will confirm your payment.</p>
       </div>
@@ -789,6 +813,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
  }
  else if(a==="view"&&bk){
   const fin = getBookingFinancials(bk);
+  const pendingStatusLabel = `${fin.pendingPaymentStatus.replace(/_/g, " ")} (${fin.pendingPaymentMethod?esc(fin.pendingPaymentMethod.toUpperCase())+" PENDING":"PAYMENT PENDING"})`;
   let balText = "";
   if(!fin.isOutstandingApplicable){
     if(fin.paymentStatus === "REFUNDED") balText = `<span style="color:#2e7d32;font-weight:600">None (Fully Refunded)</span>`;
@@ -812,9 +837,13 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
     <dt>Duration</dt><dd>${bk.duration ? esc(bk.duration) + " min" : "—"}</dd>
     <dt>Guests</dt><dd>${bk.guests || 1}</dd>
     <dt>Total Price</dt><dd><b>${price(bk)}</b></dd>
-    <dt>Payment Status</dt><dd><span class="badge ${fin.paymentStatus}">${fin.paymentStatus.replace(/_/g, " ")}</span></dd>
+    <dt>Payment Status</dt><dd><span class="badge ${fin.hasPendingPayment?"PENDING":fin.paymentStatus}">${fin.hasPendingPayment?pendingStatusLabel:fin.paymentStatus.replace(/_/g, " ")}</span></dd>
     <dt>Amount Paid</dt><dd><b>${peso(fin.totalPaid)}</b></dd>
   `;
+
+  if(fin.hasPendingPayment){
+    dlContent += `<dt>Payment Pending</dt><dd><b>${peso(fin.pendingAmount)}</b>${fin.pendingPaymentMethod?` via ${esc(fin.pendingPaymentMethod)}`:""}<br><small>Not included in paid amount until staff confirms it.</small></dd>`;
+  }
 
   if (fin.totalRefunded > 0) {
     dlContent += `
@@ -836,7 +865,7 @@ document.addEventListener("click",async e=>{const b=e.target.closest("[data-a]")
   open("Reservation Details", `<dl>${dlContent}</dl>
     <div class="dr">
       ${hasPaid ? `<button class="btn line sm" data-a="bk-rec" data-i="${esc(bk.id)}">View Digital Receipt</button>` : ""}
-      ${canPayNow ? `<button class="btn sm" data-a="pay" data-i="${esc(bk.id)}" style="background:var(--forest);color:var(--iv)">${fin.paymentStatus === 'UNPAID' ? 'Pay Downpayment' : 'Pay Balance'}</button>` : (fin.awaitingApproval ? `<small style="color:var(--mut)">Payment opens once the spa confirms your appointment.</small>` : "")}
+      ${canPayNow ? `<button class="btn sm" data-a="pay" data-i="${esc(bk.id)}" style="background:var(--forest);color:var(--iv)">${fin.paymentStatus === 'UNPAID' ? 'Pay Downpayment' : 'Pay Balance'}</button>` : (fin.hasPendingPayment ? `<small style="color:var(--mut)">Payment is awaiting spa confirmation.</small>` : fin.awaitingApproval ? `<small style="color:var(--mut)">Payment opens once the spa confirms your appointment.</small>` : "")}
       ${canPrint(bk) ? `<button class="btn line sm" data-a="pr" data-i="${esc(bk.id)}">Print confirmation</button>` : ""}
       <button class="btn line sm" data-a="close">Close</button>
     </div>`

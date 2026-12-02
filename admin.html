@@ -15,7 +15,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="css/tokens.css?v=m1" />
-    <link rel="stylesheet" href="css/admin.css?v=m1" />
+    <link rel="stylesheet" href="css/admin.css?v=m2" />
   </head>
   <body>
     <aside class="sb" id="sb" aria-label="Admin navigation">
@@ -41,6 +41,16 @@
       <header class="tb">
         <button class="bg" id="bg" aria-label="Open menu" aria-expanded="false" aria-controls="sb">&#9776;</button>
         <h1 id="ttl">Dashboard</h1>
+        <div class="admin-notif-wrap">
+          <button type="button" id="admin-notif-toggle" aria-label="System notifications" aria-expanded="false" aria-controls="admin-notif-menu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg>
+            <span id="admin-notif-count" hidden></span>
+          </button>
+          <section id="admin-notif-menu" hidden aria-label="System notifications">
+            <div class="admin-notif-head"><h2>System notifications</h2><a href="#notif">View all</a></div>
+            <div id="admin-notif-list"></div>
+          </section>
+        </div>
       </header>
       <main class="ct" id="ct"></main>
     </div>
@@ -130,8 +140,8 @@
     </dialog>
     <script src="js/notify.js?v=m1"></script>
     <script src="js/auth.js?v=m1"></script>
-    <script src="js/db.js?v=m1"></script>
+    <script src="js/db.js?v=m2"></script>
     <script src="js/phone.js?v=m1"></script>
-    <script src="js/admin.js?v=m1"></script>
+    <script src="js/admin.js?v=m2"></script>
   </body>
 </html>

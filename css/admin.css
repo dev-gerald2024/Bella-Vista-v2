@@ -851,3 +851,25 @@ dialog[open]::backdrop{opacity:1}
 @starting-style{dialog[open]::backdrop{opacity:0}}
 /* wide tables on a phone: soft edge shadows appear on the side that still has more to scroll to */
 .tw{background:linear-gradient(to right,#fff 30%,rgba(255,255,255,0)) left center/40px 100% no-repeat local,linear-gradient(to left,#fff 30%,rgba(255,255,255,0)) right center/40px 100% no-repeat local,radial-gradient(farthest-side at 0 50%,rgba(20,39,28,.2),transparent) left center/12px 100% no-repeat scroll,radial-gradient(farthest-side at 100% 50%,rgba(20,39,28,.2),transparent) right center/12px 100% no-repeat scroll,#fff}
+
+.admin-notif-wrap{position:relative;margin-left:auto}
+#admin-notif-toggle{position:relative;display:grid;place-items:center;width:42px;height:42px;padding:0;background:#fff;color:var(--forest);border:1px solid var(--line);border-radius:50%}
+#admin-notif-toggle svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#admin-notif-count{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;padding:0 4px;display:grid;place-items:center;border-radius:999px;background:#a64038;color:#fff;font-size:.68rem;line-height:1;font-weight:600}
+#admin-notif-count[hidden],#admin-notif-menu[hidden]{display:none}
+#admin-notif-menu{position:absolute;z-index:60;top:calc(100% + 10px);right:0;width:min(390px,calc(100vw - 28px));max-height:min(68vh,560px);overflow:auto;background:#fff;color:var(--ink);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 34px rgba(0,0,0,.18)}
+.admin-notif-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;background:#fff;border-bottom:1px solid var(--line)}
+.admin-notif-head h2{font-size:1.2rem}
+.admin-notif-head a{color:var(--forest);font-size:.82rem;text-decoration:none}
+.admin-notif-row{display:flex;flex-direction:column;gap:3px;padding:12px 16px;color:var(--ink);text-decoration:none;border-bottom:1px solid var(--line)}
+.admin-notif-row:hover,.admin-notif-row:focus-visible{background:rgba(197,164,109,.12)}
+.admin-notif-row>small{color:var(--forest);font-size:.7rem;text-transform:uppercase;letter-spacing:.08em}
+.admin-notif-row>span{font-size:.84rem;overflow-wrap:anywhere}
+.admin-notif-row>time{color:var(--mut);font-size:.74rem}
+.admin-notif-empty{margin:0;padding:20px;color:var(--mut);font-size:.9rem}
+.sys-notif{padding:0!important}
+.sys-notif>a{display:flex;flex-direction:column;gap:4px;padding:12px 14px;color:inherit;text-decoration:none}
+.sys-notif>a:hover{background:rgba(197,164,109,.12)}
+.sys-notif span{font-size:.86rem;overflow-wrap:anywhere}
+.sys-notif small{color:var(--mut);font-size:.75rem}
+@media(max-width:500px){.tb{gap:8px;padding:16px 14px}.tb h1{font-size:1.55rem}}
